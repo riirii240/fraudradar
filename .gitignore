@@ -1,0 +1,5 @@
+data/raw/
+data/warehouse/
+models/
+__pycache__/
+spark-warehouse/
