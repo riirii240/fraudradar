@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FraudRadar MA</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<style>
+  body { font-family: Inter, system-ui, sans-serif; }
+  .carte  { background:#fff; border:1px solid #e4e4e7; border-radius:12px; padding:20px; box-shadow:0 1px 2px rgba(0,0,0,.04); }
+  .champ  { border:1px solid #e4e4e7; border-radius:8px; padding:7px 10px; background:#fff; font-size:14px; }
+  .champ:focus { outline:none; border-color:#e11d48; box-shadow:0 0 0 3px #ffe4e6; }
+  .onglet { padding:6px 14px; border-radius:8px; font-weight:500; color:#52525b; }
+  .onglet.actif { background:#fff; color:#18181b; box-shadow:0 1px 2px rgba(0,0,0,.08); }
+  .graphe { position:relative; height:260px; }        /* hauteur fixe : Chart.js ne grandit pas a l'infini */
+  .graphe-haut { position:relative; height:340px; }   /* graphique par ville : 16 lignes */
+  @keyframes flash { from { background:#ffe4e6; } to { background:transparent; } }
+  .nouvelle { animation: flash 3s ease-out; }
+  th { text-align:left; font-weight:500; padding:10px 12px; white-space:nowrap; }
+  td { padding:10px 12px; white-space:nowrap; }
+</style>
+</head>
+<body class="bg-zinc-50 text-zinc-900">
+
+<!-- ======================= EN-TETE ======================= -->
+<header class="bg-white border-b border-zinc-200 sticky top-0 z-10">
+  <div class="max-w-7xl mx-auto px-6 h-16 flex items-center gap-8">
+    <div class="flex items-center gap-2.5 font-semibold text-lg">
+      <span class="w-8 h-8 rounded-lg bg-rose-600 text-white grid place-items-center text-xs font-bold">FR</span>
+      FraudRadar <span class="text-rose-600">MA</span>
+    </div>
+    <nav id="nav" class="flex gap-1 bg-zinc-100 p-1 rounded-lg text-sm">
+      <button class="onglet" data-vue="bord">Tableau de bord</button>
+      <button class="onglet" data-vue="alertes">Alertes en direct</button>
+      <button class="onglet" data-vue="perf">Performance</button>
+      <button class="onglet" data-vue="reseau">Réseau de comptes</button>
+    </nav>
+    <span id="erreur" class="ml-auto text-sm text-rose-600"></span>
+  </div>
+</header>
+
+<main class="max-w-7xl mx-auto px-6 py-8">
+
+  <!-- ======================= 1. TABLEAU DE BORD ======================= -->
+  <section id="bord" class="space-y-6">
+    <div class="flex flex-wrap items-end gap-3">
+      <div>
+        <h1 class="text-2xl font-semibold tracking-tight">Tableau de bord</h1>
+        <p class="text-sm text-zinc-500">Transactions Mobile Money, montants en MAD</p>
+      </div>
+      <div class="ml-auto flex flex-wrap items-end gap-2 text-sm">
+        <label class="flex flex-col gap-1 text-zinc-500">Du <input id="fDebut" type="date" class="champ text-zinc-900"></label>
+        <label class="flex flex-col gap-1 text-zinc-500">Au <input id="fFin" type="date" class="champ text-zinc-900"></label>
+        <label class="flex flex-col gap-1 text-zinc-500">Ville <select id="fVille" class="champ text-zinc-900"></select></label>
+        <label class="flex flex-col gap-1 text-zinc-500">Canal <select id="fCanal" class="champ text-zinc-900"></select></label>
+        <button id="fReset" class="champ hover:bg-zinc-50 font-medium">Réinitialiser</button>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-2 lg:grid-cols-5 gap-4">
+      <div id="cartes" class="contents"></div>
+      <div id="cartePrecision" class="carte border-rose-200"></div>
+    </div>
+
+    <div class="grid lg:grid-cols-2 gap-6">
+      <div class="carte lg:col-span-2">
+        <h2 class="font-semibold">Activité quotidienne</h2>
+        <p class="text-sm text-zinc-500 mb-4">Transactions (gris) et fraudes (rouge) par jour</p>
+        <div class="graphe"><canvas id="gJour"></canvas></div>
+      </div>
+      <div class="carte">
+        <h2 class="font-semibold">Taux de fraude par heure</h2>
+        <p class="text-sm text-zinc-500 mb-4">En rouge foncé : la nuit (0 h – 5 h)</p>
+        <div class="graphe-haut"><canvas id="gHeure"></canvas></div>
+      </div>
+      <div class="carte">
+        <h2 class="font-semibold">Taux de fraude par ville</h2>
+        <p class="text-sm text-zinc-500 mb-4">En % des transactions de la ville</p>
+        <div class="graphe-haut"><canvas id="gVille"></canvas></div>
+      </div>
+      <div class="carte">
+        <h2 class="font-semibold">Fraudes par scénario</h2>
+        <p class="text-sm text-zinc-500 mb-4">Nombre de transactions frauduleuses</p>
+        <div class="graphe"><canvas id="gScenario"></canvas></div>
+      </div>
+      <div class="carte">
+        <h2 class="font-semibold">Fraudes par type d'opération</h2>
+        <p class="text-sm text-zinc-500 mb-4">Nombre de transactions frauduleuses</p>
+        <div class="graphe"><canvas id="gType"></canvas></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 2. ALERTES EN DIRECT ======================= -->
+  <section id="alertes" class="space-y-6" hidden>
+    <div class="flex flex-wrap items-end gap-3">
+      <div>
+        <h1 class="text-2xl font-semibold tracking-tight">Alertes en direct</h1>
+        <p class="text-sm text-zinc-500 flex items-center gap-2">
+          <span class="relative flex h-2 w-2">
+            <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
+            <span class="relative inline-flex rounded-full h-2 w-2 bg-rose-600"></span>
+          </span>
+          <span id="majAlertes">Mise à jour toutes les 3 s</span>
+        </p>
+      </div>
+      <div class="ml-auto flex flex-wrap items-end gap-2 text-sm">
+        <label class="flex flex-col gap-1 text-zinc-500">Source
+          <select id="aSource" class="champ text-zinc-900">
+            <option value="">Toutes</option><option value="STREAMING">Temps réel</option><option value="BATCH_REGLES">Batch (règles)</option>
+          </select></label>
+        <label class="flex flex-col gap-1 text-zinc-500">Niveau
+          <select id="aNiveau" class="champ text-zinc-900">
+            <option value="">Tous</option><option value="ELEVE">Élevé</option><option value="MOYEN">Moyen</option><option value="FAIBLE">Faible</option>
+          </select></label>
+        <label class="flex flex-col gap-1 text-zinc-500">Statut
+          <select id="aStatut" class="champ text-zinc-900">
+            <option value="">Tous</option><option value="A_TRAITER">À traiter</option><option value="CONFIRMEE">Confirmées</option>
+            <option value="REJETEE">Rejetées</option><option value="A_VERIFIER">À vérifier</option>
+          </select></label>
+        <label class="flex flex-col gap-1 text-zinc-500">Tri
+          <select id="aTri" class="champ text-zinc-900">
+            <option value="date">Plus récentes</option><option value="score">Score le plus élevé</option>
+          </select></label>
+      </div>
+    </div>
+
+    <div id="cartesDecisions" class="grid grid-cols-2 lg:grid-cols-4 gap-4"></div>
+
+    <div class="carte !p-0 overflow-hidden">
+      <div id="totalAlertes" class="px-5 py-3 border-b border-zinc-200 text-sm text-zinc-500"></div>
+      <div class="overflow-auto max-h-[620px]">
+        <table class="w-full text-sm">
+          <thead class="bg-zinc-50 text-zinc-500 sticky top-0">
+            <tr><th>Heure</th><th>Compte</th><th>Type</th><th class="!text-right">Montant</th><th>Ville</th>
+                <th>Canal</th><th>Règle</th><th>Score</th><th>Niveau</th><th>Statut</th></tr>
+          </thead>
+          <tbody id="listeAlertes"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 3. PERFORMANCE (etape 8) ======================= -->
+  <section id="perf" class="space-y-6" hidden>
+    <div class="carte text-zinc-500">Écran Performance : étape 8.</div>
+  </section>
+
+  <!-- ======================= 4. RESEAU (etape 9) ======================= -->
+  <section id="reseau" class="space-y-6" hidden>
+    <div class="carte text-zinc-500">Écran Réseau de comptes : étape 9.</div>
+  </section>
+</main>
+
+<!-- ======================= FICHE D'UNE ALERTE (panneau lateral) ======================= -->
+<div id="voile" class="fixed inset-0 bg-zinc-900/20 z-20" hidden></div>
+<aside id="fiche" class="fixed inset-y-0 right-0 w-full max-w-lg bg-white border-l border-zinc-200 shadow-xl z-30
+                         translate-x-full transition-transform duration-200 overflow-y-auto">
+  <div id="ficheContenu" class="p-6"></div>
+</aside>
+
+<script>
+/* ======================= OUTILS ======================= */
+const $ = id => document.getElementById(id);
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);  // evite d'injecter du HTML
+const nb  = (v, dec = 0) => Number(v ?? 0).toLocaleString("fr-FR", {maximumFractionDigits: dec});
+const mad = v => nb(v) + " MAD";
+const joli = s => String(s ?? "").replaceAll("_", " ").toLowerCase().replace(/^./, c => c.toUpperCase());
+const date = v => v ? String(v).replace("T", " ").slice(0, 16) : "";
+
+const ROUGE = "#e11d48", ROUGE_CLAIR = "#fda4af", GRIS = "#a1a1aa";
+Chart.defaults.font.family = "Inter, system-ui, sans-serif";
+Chart.defaults.color = "#71717a";
+Chart.defaults.borderColor = "#f4f4f5";
+Chart.defaults.plugins.legend.display = false;
+
+async function api(url, options) {
+  const r = await fetch(url, options);
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({}));
+    throw new Error(typeof e.detail === "string" ? e.detail : "Erreur " + r.status);
+  }
+  $("erreur").textContent = "";
+  return r.json();
+}
+const signaler = e => $("erreur").textContent = e.message;
+
+const graphiques = {};
+function dessiner(id, config) {          // detruit l'ancien graphique avant d'en dessiner un nouveau
+  graphiques[id]?.destroy();
+  config.options = {maintainAspectRatio: false, ...config.options};
+  graphiques[id] = new Chart($(id), config);
+}
+
+const carte = (titre, valeur, aide = "") => `
+  <div class="carte">
+    <p class="text-sm text-zinc-500">${titre}</p>
+    <p class="mt-2 text-2xl font-semibold tracking-tight">${valeur}</p>
+    <p class="mt-1 text-xs text-zinc-400">${aide}</p>
+  </div>`;
+
+/* ======================= FILTRES DU TABLEAU DE BORD ======================= */
+let periode = {};
+async function chargerFiltres() {
+  const f = await api("/filtres");
+  periode = f.periode;
+  $("fVille").innerHTML = `<option value="">Toutes</option>` +
+    f.villes.map(v => `<option value="${v.id_ville}">${esc(v.nom)}</option>`).join("");
+  $("fCanal").innerHTML = `<option value="">Tous</option>` +
+    f.canaux.map(c => `<option>${esc(c)}</option>`).join("");
+  for (const id of ["fDebut", "fFin"]) { $(id).min = periode.debut; $(id).max = periode.fin; }
+  reinitialiser();
+}
+function reinitialiser() {
+  $("fDebut").value = periode.debut; $("fFin").value = periode.fin;
+  $("fVille").value = ""; $("fCanal").value = "";
+}
+function parametres() {                   // ?debut=...&fin=...&ville=...&canal=...
+  const p = new URLSearchParams();
+  for (const [cle, id] of [["debut", "fDebut"], ["fin", "fFin"], ["ville", "fVille"], ["canal", "fCanal"]])
+    if ($(id).value) p.set(cle, $(id).value);
+  return p.toString();
+}
+
+/* ======================= 1. TABLEAU DE BORD ======================= */
+const textePrecision = s => s.precision_reelle === null ? "–" : nb(100 * s.precision_reelle, 1) + " %";
+
+async function precisionReelle() {        // carte F12, rafraichie toute seule
+  const s = await api("/decisions/stats");
+  $("cartePrecision").innerHTML = `
+    <p class="text-sm text-rose-600 font-medium">Précision réelle des alertes</p>
+    <p class="mt-2 text-2xl font-semibold tracking-tight">${textePrecision(s)}</p>
+    <p class="mt-1 text-xs text-zinc-400">${s.confirmees} confirmée(s) / ${s.decidees} décidée(s)</p>`;
+}
+
+async function chargerBord() {
+  const q = parametres();
+  const [k, jours, heures, villes, scenarios, types] = await Promise.all(
+    ["/kpi", "/kpi/jour", "/kpi/heure", "/kpi/ville", "/kpi/scenario", "/kpi/type"].map(u => api(`${u}?${q}`)));
+
+  $("cartes").innerHTML =
+    carte("Transactions", nb(k.nb_transactions)) +
+    carte("Volume", mad(k.volume_mad)) +
+    carte("Fraudes", nb(k.nb_fraudes), "étiquettes du simulateur") +
+    carte("Taux de fraude", nb(k.taux_fraude_pct, 2) + " %");
+  await precisionReelle();
+
+  dessiner("gJour", {type: "line", data: {labels: jours.map(j => String(j.jour).slice(5, 10)), datasets: [
+      {label: "Transactions", data: jours.map(j => j.nb_transactions), borderColor: GRIS, backgroundColor: GRIS,
+       pointRadius: 0, tension: .3, yAxisID: "y"},
+      {label: "Fraudes", data: jours.map(j => j.nb_fraudes), borderColor: ROUGE, backgroundColor: ROUGE,
+       pointRadius: 0, tension: .3, yAxisID: "y1"}]},
+    options: {interaction: {mode: "index", intersect: false}, plugins: {legend: {display: true, align: "end"}},
+              scales: {y: {beginAtZero: true}, y1: {beginAtZero: true, position: "right", grid: {display: false}}}}});
+
+  dessiner("gHeure", {type: "bar", data: {labels: heures.map(h => h.heure + " h"), datasets: [{label: "Taux %",
+      data: heures.map(h => h.taux_fraude_pct), backgroundColor: heures.map(h => h.heure < 5 ? ROUGE : ROUGE_CLAIR),
+      borderRadius: 4}]}});
+
+  dessiner("gVille", {type: "bar", data: {labels: villes.map(v => v.ville), datasets: [{label: "Taux %",
+      data: villes.map(v => v.taux_fraude_pct), backgroundColor: ROUGE, borderRadius: 4}]},
+    options: {indexAxis: "y", scales: {y: {ticks: {autoSkip: false, font: {size: 11}}}}}});
+
+  dessiner("gScenario", {type: "bar", data: {labels: scenarios.map(s => joli(s.scenario)), datasets: [{label: "Fraudes",
+      data: scenarios.map(s => s.nb_fraudes), backgroundColor: ROUGE, borderRadius: 4}]},
+    options: {indexAxis: "y", scales: {y: {ticks: {autoSkip: false}}}}});
+
+  dessiner("gType", {type: "bar", data: {labels: types.map(t => joli(t.type)), datasets: [{label: "Fraudes",
+      data: types.map(t => t.nb_fraudes), backgroundColor: ROUGE, borderRadius: 4}]}});
+}
+
+for (const id of ["fDebut", "fFin", "fVille", "fCanal"]) $(id).onchange = () => chargerBord().catch(signaler);
+$("fReset").onclick = () => { reinitialiser(); chargerBord().catch(signaler); };
+
+/* ======================= 2. ALERTES EN DIRECT ======================= */
+// explication de chaque regle en francais : l'analyste comprend sans lire le code
+const REGLES = {
+  R1_MONTANT_HORS_PROFIL: "Montant plus de 5 fois supérieur aux habitudes du compte",
+  R2_FRACTIONNEMENT: "Transfert juste sous le seuil de contrôle de 5 000 MAD",
+  R3_RAFALE: "Plus de 5 transactions en 10 minutes",
+  R4_PRISE_CONTROLE: "Nouvel appareil et au moins 80 % du solde vidé",
+  R5_NUIT_MONTANT: "Plus de 3 000 MAD entre 0 h et 5 h",
+  ML: "Le modèle Random Forest estime la fraude probable (au moins 50 %)",
+};
+const NIVEAUX = {ELEVE: ["Élevé", "bg-rose-600 text-white"], MOYEN: ["Moyen", "bg-rose-100 text-rose-700"],
+                 FAIBLE: ["Faible", "bg-zinc-100 text-zinc-600"]};
+const STATUTS = {CONFIRMEE: ["Confirmée", "bg-rose-50 text-rose-700 ring-1 ring-rose-200"],
+                 REJETEE: ["Rejetée", "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"],
+                 A_VERIFIER: ["À vérifier", "bg-amber-50 text-amber-700 ring-1 ring-amber-200"]};
+const pastille = ([texte, classes]) => `<span class="inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${classes}">${texte}</span>`;
+const statut = d => d ? pastille(STATUTS[d]) : `<span class="text-xs text-zinc-400">À traiter</span>`;
+const nomRegle = r => r === "ML" ? "Modèle ML" : joli(r.replace(/^R\d_/, ""));
+
+let dernierId = null;     // plus grand id deja affiche : les alertes suivantes clignotent
+let ficheOuverte = null;  // id de l'alerte affichee dans la fiche
+
+async function chargerAlertes() {
+  const p = new URLSearchParams({limit: 100, tri: $("aTri").value});
+  for (const [cle, id] of [["source", "aSource"], ["niveau", "aNiveau"], ["statut", "aStatut"]])
+    if ($(id).value) p.set(cle, $(id).value);
+  const [r, s] = await Promise.all([api("/alertes?" + p), api("/decisions/stats")]);
+
+  $("cartesDecisions").innerHTML =
+    `<div class="carte border-rose-200"><p class="text-sm text-rose-600 font-medium">Précision réelle des alertes</p>
+       <p class="mt-2 text-2xl font-semibold tracking-tight">${textePrecision(s)}</p>
+       <p class="mt-1 text-xs text-zinc-400">confirmées / (confirmées + rejetées)</p></div>` +
+    carte("Confirmées", nb(s.confirmees)) + carte("Rejetées", nb(s.rejetees)) + carte("À vérifier", nb(s.a_verifier));
+
+  $("totalAlertes").textContent = `${nb(r.total)} alerte(s) · ${r.alertes.length} affichée(s)`;
+  $("listeAlertes").innerHTML = r.alertes.map(a => `
+    <tr data-id="${a.id_alerte}" class="border-t border-zinc-100 hover:bg-zinc-50 cursor-pointer
+        ${dernierId !== null && a.id_alerte > dernierId ? "nouvelle" : ""} ${a.id_alerte === ficheOuverte ? "bg-rose-50/60" : ""}">
+      <td>${date(a.date_alerte)}<div class="text-xs text-zinc-400">${a.source === "STREAMING" ? "Temps réel" : "Batch"}</div></td>
+      <td class="font-mono text-xs">${esc(a.compte)}</td>
+      <td>${joli(a.type)}</td>
+      <td class="text-right tabular-nums">${mad(a.montant)}</td>
+      <td>${esc(a.ville)}</td>
+      <td>${esc(a.canal)}</td>
+      <td class="!whitespace-normal">${a.regle.split("|").filter(x => x).map(x =>
+        `<span class="inline-block bg-zinc-100 text-zinc-700 rounded px-1.5 py-0.5 text-xs mr-1 mb-1">${esc(nomRegle(x))}</span>`).join("")}</td>
+      <td class="tabular-nums font-medium">${nb(100 * a.score)} %</td>
+      <td>${pastille(NIVEAUX[a.niveau])}</td>
+      <td>${statut(a.decision)}</td>
+    </tr>`).join("") || `<tr><td colspan="10" class="text-center text-zinc-400 py-10">Aucune alerte pour ces filtres.</td></tr>`;
+
+  dernierId = Math.max(dernierId ?? 0, ...r.alertes.map(a => a.id_alerte));
+  $("majAlertes").textContent = "En direct · mis à jour à " + new Date().toLocaleTimeString("fr-FR");
+}
+
+async function ouvrirFiche(id) {
+  ficheOuverte = id;
+  const a = await api("/alertes/" + id);
+  const infos = [["Transaction", a.id_transaction], ["Date de l'opération", date(a.horodatage)],
+    ["Compte émetteur", a.compte], ["Bénéficiaire", a.id_compte_dest], ["Type", joli(a.type)],
+    ["Canal / ville", `${a.canal} · ${a.ville}`], ["Appareil", a.device_id],
+    ["Solde avant → après", `${mad(a.solde_avant)} → ${mad(a.solde_apres)}`]];
+
+  $("ficheContenu").innerHTML = `
+    <div class="flex items-start justify-between">
+      <div>
+        <p class="text-sm text-zinc-500">Alerte #${a.id_alerte} · ${a.source === "STREAMING" ? "temps réel" : "batch"}</p>
+        <p class="text-3xl font-semibold tracking-tight mt-1">${mad(a.montant)}</p>
+        <div class="flex gap-2 mt-2">${pastille(NIVEAUX[a.niveau])} ${statut(a.decision)}</div>
+      </div>
+      <button id="fermer" class="text-zinc-400 hover:text-zinc-900 text-2xl leading-none" title="Fermer">&times;</button>
+    </div>
+
+    <h3 class="font-semibold mt-6 mb-2">Pourquoi cette alerte ?</h3>
+    <ul class="space-y-2">${a.regles.map(r => `
+      <li class="flex gap-3 rounded-lg border border-zinc-200 p-3">
+        <span class="mt-1.5 h-2 w-2 rounded-full bg-rose-600 shrink-0"></span>
+        <div><p class="text-sm font-medium">${esc(nomRegle(r))}</p>
+             <p class="text-xs text-zinc-500">${esc(REGLES[r] || r)}</p></div>
+      </li>`).join("")}</ul>
+
+    <div class="grid grid-cols-2 gap-3 mt-4">
+      <div class="rounded-lg bg-zinc-50 p-3"><p class="text-xs text-zinc-500">Score de risque</p>
+        <p class="text-xl font-semibold">${nb(100 * a.score)} %</p>
+        <div class="h-1.5 bg-zinc-200 rounded mt-2"><div class="h-1.5 bg-rose-600 rounded" style="width:${100 * a.score}%"></div></div></div>
+      <div class="rounded-lg bg-zinc-50 p-3"><p class="text-xs text-zinc-500">Probabilité Random Forest</p>
+        <p class="text-xl font-semibold">${a.proba_ml === null ? "–" : nb(100 * a.proba_ml, 1) + " %"}</p>
+        <p class="text-xs text-zinc-400 mt-1">${a.proba_ml === null ? "hors période de test du modèle" : "sur la période de test"}</p></div>
+    </div>
+
+    <dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-sm mt-5">${infos.map(([k, v]) =>
+      `<dt class="text-zinc-500">${k}</dt><dd class="font-medium break-words">${esc(v)}</dd>`).join("")}</dl>
+
+    <h3 class="font-semibold mt-6 mb-2">Décision de l'analyste</h3>
+    <textarea id="commentaire" maxlength="255" rows="2" class="champ w-full"
+              placeholder="Commentaire (facultatif) : client appelé, appareil reconnu…"></textarea>
+    <div class="grid grid-cols-3 gap-2 mt-2">
+      <button data-decision="CONFIRMEE" class="rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-medium py-2">Confirmer</button>
+      <button data-decision="REJETEE" class="rounded-lg border border-zinc-200 hover:bg-zinc-50 font-medium py-2">Rejeter</button>
+      <button data-decision="A_VERIFIER" class="rounded-lg border border-zinc-200 hover:bg-zinc-50 font-medium py-2">À vérifier</button>
+    </div>
+    <div class="mt-3 space-y-1">${a.decisions.map(d =>
+      `<p class="text-xs text-zinc-500">${date(d.date_decision)} · ${STATUTS[d.decision][0]}${d.commentaire ? " · " + esc(d.commentaire) : ""}</p>`).join("")}</div>
+
+    <h3 class="font-semibold mt-6 mb-2">10 dernières transactions du compte</h3>
+    <table class="w-full text-xs">${a.historique.map(t => `
+      <tr class="border-t border-zinc-100 ${t.id_transaction === a.id_transaction ? "bg-rose-50 font-medium" : ""}">
+        <td class="!px-2">${date(t.horodatage)}</td><td class="!px-2">${joli(t.type_transaction)}</td>
+        <td class="!px-2 font-mono">${esc(t.id_compte_dest)}</td><td class="!px-2 text-right tabular-nums">${mad(t.montant)}</td>
+      </tr>`).join("")}</table>`;
+
+  $("fiche").classList.remove("translate-x-full");
+  $("voile").hidden = false;
+}
+
+function fermerFiche() {
+  ficheOuverte = null;
+  $("fiche").classList.add("translate-x-full");
+  $("voile").hidden = true;
+}
+
+$("listeAlertes").onclick = e => {
+  const ligne = e.target.closest("tr[data-id]");
+  if (ligne) ouvrirFiche(Number(ligne.dataset.id)).catch(signaler);
+};
+$("ficheContenu").onclick = async e => {
+  if (e.target.id === "fermer") return fermerFiche();
+  const bouton = e.target.closest("[data-decision]");
+  if (!bouton) return;
+  const boutons = document.querySelectorAll("[data-decision]");
+  try {
+    boutons.forEach(b => b.disabled = true);   // pas de double clic
+    await api(`/alertes/${ficheOuverte}/decision`, {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({decision: bouton.dataset.decision, commentaire: $("commentaire").value})});
+    await ouvrirFiche(ficheOuverte);
+    await chargerAlertes();
+  } catch (err) {
+    signaler(err);
+    boutons.forEach(b => b.disabled = false);
+  }
+};
+$("voile").onclick = fermerFiche;
+document.addEventListener("keydown", e => { if (e.key === "Escape") fermerFiche(); });
+for (const id of ["aSource", "aNiveau", "aStatut", "aTri"]) $(id).onchange = () => chargerAlertes().catch(signaler);
+
+/* ======================= NAVIGATION ======================= */
+const vues = {
+  bord: chargerBord,
+  alertes: chargerAlertes,
+  perf: async () => {},      // etape 8
+  reseau: async () => {},    // etape 9
+};
+let vue = "bord";
+function aller(v) {
+  vue = vues[v] ? v : "bord";
+  for (const s of document.querySelectorAll("main > section")) s.hidden = s.id !== vue;
+  for (const b of $("nav").children) b.classList.toggle("actif", b.dataset.vue === vue);
+  history.replaceState(null, "", "#/" + vue);   // "#/" : pas d'element avec cet id, donc pas de saut de defilement
+  window.scrollTo(0, 0);
+  vues[vue]().catch(signaler);
+}
+$("nav").onclick = e => e.target.dataset.vue && aller(e.target.dataset.vue);
+
+// rafraichissement automatique toutes les 3 s (le commentaire en cours dans la fiche n'est pas efface)
+setInterval(() => {
+  if (document.hidden) return;                      // onglet du navigateur cache : on ne charge rien
+  if (vue === "bord") precisionReelle().catch(signaler);
+  if (vue === "alertes") chargerAlertes().catch(signaler);
+}, 3000);
+
+chargerFiltres().then(() => aller(location.hash.replace(/^#\/?/, ""))).catch(signaler);
+</script>
+</body>
+</html>

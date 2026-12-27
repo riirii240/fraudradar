@@ -1,11 +1,14 @@
 """
 FraudRadar MA - F11 + F12 : API de l'interface analyste.
 Spark ecrit dans MySQL, l'API lit (et enregistre les decisions de l'analyste).
-Lancer :  uvicorn api:app --reload   puis ouvrir http://localhost:8000/docs
+Lancer :  uvicorn api:app --reload   puis ouvrir http://127.0.0.1:8000
 """
+import os
+from typing import Literal
+
 import pymysql
 from fastapi import FastAPI, HTTPException
-from typing import Literal
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 import config  # memes identifiants MySQL que Spark (JDBC_USER / JDBC_PASSWORD)
@@ -14,16 +17,20 @@ app = FastAPI(title="FraudRadar MA")
 
 
 # ------------------------------------------------------------------ acces MySQL
-def requete(sql, params=None):
-    """Execute une requete SELECT et renvoie une liste de dictionnaires."""
+def connexion(dictionnaire=True):
     try:
-        cnx = pymysql.connect(host="localhost", port=3306,
-                              user=config.JDBC_PROPS["user"],
-                              password=config.JDBC_PROPS["password"],
-                              database="fraudradar", charset="utf8mb4",
-                              cursorclass=pymysql.cursors.DictCursor)
+        return pymysql.connect(host="localhost", port=3306,
+                               user=config.JDBC_PROPS["user"],
+                               password=config.JDBC_PROPS["password"],
+                               database="fraudradar", charset="utf8mb4",
+                               cursorclass=pymysql.cursors.DictCursor if dictionnaire else pymysql.cursors.Cursor)
     except pymysql.err.OperationalError:
         raise HTTPException(503, "MySQL injoignable : demarrer MySQL dans XAMPP.")
+
+
+def requete(sql, params=None):
+    """Execute une requete SELECT et renvoie une liste de dictionnaires."""
+    cnx = connexion()
     try:
         with cnx.cursor() as cur:
             cur.execute(sql, params)
@@ -32,8 +39,21 @@ def requete(sql, params=None):
         cnx.close()
 
 
+def ecrire(sql, params=None):
+    """Execute un INSERT et renvoie l'id de la ligne creee."""
+    cnx = connexion(dictionnaire=False)
+    try:
+        with cnx.cursor() as cur:
+            cur.execute(sql, params)
+        cnx.commit()
+        return cur.lastrowid
+    finally:
+        cnx.close()
+
+
+# ------------------------------------------------------------------ filtres du tableau de bord
 def filtre_transactions(debut=None, fin=None, ville=None, canal=None):
-    """Construit le WHERE commun a tous les ecrans (filtres periode / ville / canal).
+    """WHERE commun a tous les graphiques (periode / ville / canal).
     Les valeurs passent en parametres (%s) : pas d'injection SQL possible."""
     conditions, params = [], []
     if debut:
@@ -52,7 +72,11 @@ def filtre_transactions(debut=None, fin=None, ville=None, canal=None):
     return where, params
 
 
-# ------------------------------------------------------------------ routes
+def et(where, condition):
+    """Ajoute une condition a un WHERE qui existe deja (ou le cree)."""
+    return where + (" AND " if where else " WHERE ") + condition
+
+
 @app.get("/filtres")
 def filtres():
     """Valeurs possibles des listes deroulantes de l'interface."""
@@ -69,16 +93,12 @@ def kpi(debut: str = None, fin: str = None, ville: int = None, canal: str = None
     """Les 4 cartes du tableau de bord : transactions, volume, fraudes, taux."""
     where, params = filtre_transactions(debut, fin, ville, canal)
     return requete(f"""
-        SELECT COUNT(*)                                 AS nb_transactions,
-               COALESCE(ROUND(SUM(t.montant), 2), 0)    AS volume_mad,
-               COALESCE(SUM(t.is_fraud), 0)             AS nb_fraudes,
+        SELECT COUNT(*)                                     AS nb_transactions,
+               COALESCE(ROUND(SUM(t.montant), 2), 0)        AS volume_mad,
+               COALESCE(SUM(t.is_fraud), 0)                 AS nb_fraudes,
                COALESCE(ROUND(100 * AVG(t.is_fraud), 2), 0) AS taux_fraude_pct
         FROM `transaction` t {where}
     """, params)[0]
-
-def et(where, condition):
-    """Ajoute une condition a un WHERE qui existe deja (ou le cree)."""
-    return where + (" AND " if where else " WHERE ") + condition
 
 
 @app.get("/kpi/jour")
@@ -86,12 +106,9 @@ def kpi_jour(debut: str = None, fin: str = None, ville: int = None, canal: str =
     """Activite quotidienne : nombre de transactions et de fraudes par jour."""
     where, params = filtre_transactions(debut, fin, ville, canal)
     return requete(f"""
-        SELECT DATE(t.horodatage) AS jour,
-               COUNT(*)           AS nb_transactions,
-               SUM(t.is_fraud)    AS nb_fraudes
+        SELECT DATE(t.horodatage) AS jour, COUNT(*) AS nb_transactions, SUM(t.is_fraud) AS nb_fraudes
         FROM `transaction` t {where}
-        GROUP BY DATE(t.horodatage)
-        ORDER BY jour
+        GROUP BY DATE(t.horodatage) ORDER BY jour
     """, params)
 
 
@@ -100,13 +117,10 @@ def kpi_heure(debut: str = None, fin: str = None, ville: int = None, canal: str 
     """Taux de fraude par heure de la journee (le pic de nuit doit se voir)."""
     where, params = filtre_transactions(debut, fin, ville, canal)
     return requete(f"""
-        SELECT HOUR(t.horodatage)                AS heure,
-               COUNT(*)                          AS nb_transactions,
-               SUM(t.is_fraud)                   AS nb_fraudes,
-               ROUND(100 * AVG(t.is_fraud), 2)   AS taux_fraude_pct
+        SELECT HOUR(t.horodatage) AS heure, COUNT(*) AS nb_transactions, SUM(t.is_fraud) AS nb_fraudes,
+               ROUND(100 * AVG(t.is_fraud), 2) AS taux_fraude_pct
         FROM `transaction` t {where}
-        GROUP BY HOUR(t.horodatage)
-        ORDER BY heure
+        GROUP BY HOUR(t.horodatage) ORDER BY heure
     """, params)
 
 
@@ -115,42 +129,35 @@ def kpi_ville(debut: str = None, fin: str = None, ville: int = None, canal: str 
     """Taux de fraude par ville."""
     where, params = filtre_transactions(debut, fin, ville, canal)
     return requete(f"""
-        SELECT v.nom                             AS ville,
-               COUNT(*)                          AS nb_transactions,
-               SUM(t.is_fraud)                   AS nb_fraudes,
-               ROUND(100 * AVG(t.is_fraud), 2)   AS taux_fraude_pct
+        SELECT v.nom AS ville, COUNT(*) AS nb_transactions, SUM(t.is_fraud) AS nb_fraudes,
+               ROUND(100 * AVG(t.is_fraud), 2) AS taux_fraude_pct
         FROM `transaction` t JOIN ville v ON v.id_ville = t.id_ville {where}
-        GROUP BY v.nom
-        ORDER BY taux_fraude_pct DESC
+        GROUP BY v.nom ORDER BY taux_fraude_pct DESC
     """, params)
 
 
 @app.get("/kpi/scenario")
 def kpi_scenario(debut: str = None, fin: str = None, ville: int = None, canal: str = None):
-    """Nombre et montant des fraudes par scenario (prise de controle, mules...)."""
+    """Nombre et montant des fraudes par scenario."""
     where, params = filtre_transactions(debut, fin, ville, canal)
     return requete(f"""
-        SELECT t.type_fraude                     AS scenario,
-               COUNT(*)                          AS nb_fraudes,
-               ROUND(SUM(t.montant), 2)          AS montant_mad
+        SELECT t.type_fraude AS scenario, COUNT(*) AS nb_fraudes, ROUND(SUM(t.montant), 2) AS montant_mad
         FROM `transaction` t {et(where, "t.is_fraud = 1")}
-        GROUP BY t.type_fraude
-        ORDER BY nb_fraudes DESC
+        GROUP BY t.type_fraude ORDER BY nb_fraudes DESC
     """, params)
+
 
 @app.get("/kpi/type")
 def kpi_type(debut: str = None, fin: str = None, ville: int = None, canal: str = None):
-    """Volume et taux de fraude par type d'operation (transfert, retrait...)."""
+    """Volume et taux de fraude par type d'operation."""
     where, params = filtre_transactions(debut, fin, ville, canal)
     return requete(f"""
-        SELECT t.type_transaction                AS type,
-               COUNT(*)                          AS nb_transactions,
-               SUM(t.is_fraud)                   AS nb_fraudes,
-               ROUND(100 * AVG(t.is_fraud), 2)   AS taux_fraude_pct
+        SELECT t.type_transaction AS type, COUNT(*) AS nb_transactions, SUM(t.is_fraud) AS nb_fraudes,
+               ROUND(100 * AVG(t.is_fraud), 2) AS taux_fraude_pct
         FROM `transaction` t {where}
-        GROUP BY t.type_transaction
-        ORDER BY nb_fraudes DESC
+        GROUP BY t.type_transaction ORDER BY nb_fraudes DESC
     """, params)
+
 
 # ------------------------------------------------------------------ alertes
 # Score ramene entre 0 et 1 : en batch, a.score = nombre de regles (1 a 5)
@@ -176,7 +183,7 @@ COLONNES_ALERTE = f"""
 
 
 def filtre_alertes(source=None, niveau=None, statut=None):
-    """Filtres de l'ecran Alertes : source (STREAMING / BATCH_REGLES), niveau, statut de decision."""
+    """Filtres de l'ecran Alertes : source, niveau, statut de decision."""
     conditions, params = [], []
     if source:
         conditions.append("a.source = %s")
@@ -208,7 +215,7 @@ def alertes(source: str = None, niveau: str = None, statut: str = None,
 
 @app.get("/alertes/{id_alerte}")
 def detail_alerte(id_alerte: int):
-    """Fiche detaillee : transaction, regles declenchees, score ML, 10 dernieres transactions du compte."""
+    """Fiche detaillee : transaction, regles, score ML, 10 dernieres transactions du compte."""
     lignes = requete(f"""SELECT {COLONNES_ALERTE}, t.device_id, t.solde_avant, t.solde_apres
                          {BASE_ALERTES} WHERE a.id_alerte = %s""", [id_alerte])
     if not lignes:
@@ -220,7 +227,7 @@ def detail_alerte(id_alerte: int):
     ml = requete("SELECT proba_fraude FROM score_ml WHERE id_transaction = %s", [alerte["id_transaction"]])
     alerte["proba_ml"] = ml[0]["proba_fraude"] if ml else None
 
-    # la verite terrain (is_fraud) n'est volontairement PAS envoyee : l'analyste doit juger lui-meme
+    # la verite terrain (is_fraud) n'est volontairement PAS envoyee : l'analyste juge lui-meme
     alerte["historique"] = requete("""
         SELECT id_transaction, horodatage, type_transaction, id_compte_dest, montant, canal
         FROM `transaction` WHERE id_compte_source = %s
@@ -230,28 +237,8 @@ def detail_alerte(id_alerte: int):
         WHERE id_alerte = %s ORDER BY id_decision DESC""", [id_alerte])
     return alerte
 
+
 # ------------------------------------------------------------------ decisions (F12)
-
-
-
-def ecrire(sql, params=None):
-    """Execute un INSERT / UPDATE et renvoie l'id de la ligne creee."""
-    try:
-        cnx = pymysql.connect(host="localhost", port=3306,
-                              user=config.JDBC_PROPS["user"],
-                              password=config.JDBC_PROPS["password"],
-                              database="fraudradar", charset="utf8mb4")
-    except pymysql.err.OperationalError:
-        raise HTTPException(503, "MySQL injoignable : demarrer MySQL dans XAMPP.")
-    try:
-        with cnx.cursor() as cur:
-            cur.execute(sql, params)
-        cnx.commit()
-        return cur.lastrowid
-    finally:
-        cnx.close()
-
-
 class Decision(BaseModel):
     """Corps de la requete POST : seules ces 3 decisions sont acceptees."""
     decision: Literal["CONFIRMEE", "REJETEE", "A_VERIFIER"]
@@ -260,7 +247,7 @@ class Decision(BaseModel):
 
 @app.post("/alertes/{id_alerte}/decision")
 def decider(id_alerte: int, d: Decision):
-    """L'analyste confirme, rejette ou met en verification une alerte.
+    """Confirmer, rejeter ou mettre en verification une alerte.
     Chaque decision est une nouvelle ligne horodatee (tracabilite) : on ne modifie jamais l'ancienne."""
     if not requete("SELECT 1 FROM alerte WHERE id_alerte = %s", [id_alerte]):
         raise HTTPException(404, "Alerte introuvable")
@@ -272,7 +259,7 @@ def decider(id_alerte: int, d: Decision):
 @app.get("/decisions/stats")
 def stats_decisions():
     """Precision reelle = confirmees / (confirmees + rejetees).
-    On compte seulement la DERNIERE decision de chaque alerte ; 'A verifier' n'est pas encore une decision."""
+    Seule la DERNIERE decision de chaque alerte compte ; 'A verifier' n'est pas encore une decision."""
     lignes = requete("""
         SELECT d.decision, COUNT(*) AS n
         FROM decision_alerte d
@@ -282,10 +269,13 @@ def stats_decisions():
     n = {l["decision"]: l["n"] for l in lignes}
     confirmees, rejetees = n.get("CONFIRMEE", 0), n.get("REJETEE", 0)
     decidees = confirmees + rejetees
-    return {
-        "confirmees": confirmees,
-        "rejetees": rejetees,
-        "a_verifier": n.get("A_VERIFIER", 0),
-        "decidees": decidees,
-        "precision_reelle": round(confirmees / decidees, 4) if decidees else None,
-    }
+    return {"confirmees": confirmees, "rejetees": rejetees, "a_verifier": n.get("A_VERIFIER", 0),
+            "decidees": decidees,
+            "precision_reelle": round(confirmees / decidees, 4) if decidees else None}
+
+
+# ------------------------------------------------------------------ page web
+@app.get("/")
+def accueil():
+    """Sert l'interface web (une seule page HTML)."""
+    return FileResponse(os.path.join(config.ROOT, "web", "index.html"))
