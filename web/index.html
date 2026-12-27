@@ -145,7 +145,53 @@
 
   <!-- ======================= 3. PERFORMANCE (etape 8) ======================= -->
   <section id="perf" class="space-y-6" hidden>
-    <div class="carte text-zinc-500">Écran Performance : étape 8.</div>
+    <div>
+      <h1 class="text-2xl font-semibold tracking-tight">Performance des détecteurs</h1>
+      <p class="text-sm text-zinc-500">Règles sur tout l'historique · modèles sur les 20 derniers jours (test) · streaming sur la journée rejouée · données simulées</p>
+    </div>
+
+    <div class="grid lg:grid-cols-5 gap-6">
+      <div class="carte lg:col-span-3">
+        <h2 class="font-semibold">Précision et rappel par détecteur</h2>
+        <p class="text-sm text-zinc-500 mb-4">Précision : part des alertes qui sont de vraies fraudes · Rappel : part des fraudes détectées</p>
+        <div class="graphe-haut"><canvas id="gPerf"></canvas></div>
+      </div>
+      <div class="carte lg:col-span-2" id="carteStreaming"></div>
+    </div>
+
+    <div class="carte !p-0 overflow-hidden">
+      <div class="overflow-x-auto"><table class="w-full text-sm">
+        <thead class="bg-zinc-50 text-zinc-500"><tr><th>Détecteur</th><th>Type</th><th>Seuil</th>
+          <th class="!text-right">Précision</th><th class="!text-right">Rappel</th><th class="!text-right">F1</th><th class="!text-right">AUC-PR</th></tr></thead>
+        <tbody id="tPerf"></tbody>
+      </table></div>
+    </div>
+
+    <div class="grid lg:grid-cols-2 gap-6">
+      <div class="carte">
+        <div class="flex items-start justify-between gap-4">
+          <div>
+            <h2 class="font-semibold">Matrice de confusion · Random Forest</h2>
+            <p class="text-sm text-zinc-500">Bougez le seuil : moins d'alertes ou moins de fraudes manquées</p>
+          </div>
+          <span id="vSeuil" class="text-2xl font-semibold tabular-nums">0,50</span>
+        </div>
+        <input id="seuil" type="range" min="0.05" max="0.95" step="0.05" value="0.5" class="w-full mt-4 accent-rose-600">
+        <div id="matrice" class="grid grid-cols-[auto_1fr_1fr] gap-2 mt-4 text-sm"></div>
+        <div id="metriquesSeuil" class="grid grid-cols-4 gap-2 mt-4"></div>
+      </div>
+      <div class="carte">
+        <h2 class="font-semibold">Précision et rappel selon le seuil</h2>
+        <p class="text-sm text-zinc-500 mb-4">Random Forest, le point marque le seuil choisi</p>
+        <div class="graphe-haut"><canvas id="gSeuil"></canvas></div>
+      </div>
+    </div>
+
+    <div class="carte">
+      <h2 class="font-semibold">Variables les plus importantes</h2>
+      <p class="text-sm text-zinc-500 mb-4">Poids de chaque variable dans la décision (Random Forest en rouge, GBT en gris)</p>
+      <div class="graphe-haut"><canvas id="gImportance"></canvas></div>
+    </div>
   </section>
 
   <!-- ======================= 4. RESEAU (etape 9) ======================= -->
@@ -419,11 +465,95 @@ $("voile").onclick = fermerFiche;
 document.addEventListener("keydown", e => { if (e.key === "Escape") fermerFiche(); });
 for (const id of ["aSource", "aNiveau", "aStatut", "aTri"]) $(id).onchange = () => chargerAlertes().catch(signaler);
 
+/* ======================= 3. PERFORMANCE ======================= */
+let courbes = {};
+const pct = v => v === null || v === undefined ? "–" : nb(100 * v, 1) + " %";
+const NOMS_VARIABLES = {dest_age_jours: "Âge du compte bénéficiaire", log_montant: "Montant", is_new_device: "Nouvel appareil",
+  ratio_solde: "Part du solde utilisée", montant_ratio_profil: "Montant / habitude du compte", heure: "Heure",
+  is_nuit: "Opération de nuit", near_threshold: "Proche du seuil 5 000 MAD", ville_diff: "Ville inhabituelle",
+  type_transaction: "Type d'opération", canal: "Canal", src_type: "Type du compte émetteur", dest_type: "Type du compte bénéficiaire"};
+
+async function chargerPerf() {
+  const p = await api("/performance");
+  courbes = p.courbes;
+  const d = p.detecteurs;
+  const nomDet = x => x.type === "Règles" ? (x.nom === "AU_MOINS_UNE_REGLE" ? "Toutes les règles" : nomRegle(x.nom)) :
+                      x.type === "Modèle" ? `${x.nom} (seuil ${nb(x.seuil, 2)})` : x.nom;
+
+  dessiner("gPerf", {type: "bar", data: {labels: d.map(nomDet), datasets: [
+      {label: "Précision", data: d.map(x => 100 * x.precision), backgroundColor: GRIS, borderRadius: 3},
+      {label: "Rappel", data: d.map(x => 100 * x.rappel), backgroundColor: ROUGE, borderRadius: 3}]},
+    options: {indexAxis: "y", plugins: {legend: {display: true, align: "end"}},
+              scales: {x: {max: 100, ticks: {callback: v => v + " %"}}, y: {ticks: {autoSkip: false, font: {size: 11}}}}}});
+
+  $("tPerf").innerHTML = d.map(x => `
+    <tr class="border-t border-zinc-100 ${x.type !== "Règles" || x.nom === "AU_MOINS_UNE_REGLE" ? "font-medium" : "text-zinc-600"}">
+      <td>${esc(nomDet(x))}</td><td>${x.type}</td><td>${x.seuil === null ? "–" : nb(x.seuil, 2)}</td>
+      <td class="text-right tabular-nums">${pct(x.precision)}</td><td class="text-right tabular-nums">${pct(x.rappel)}</td>
+      <td class="text-right tabular-nums">${nb(x.f1, 3)}</td><td class="text-right tabular-nums">${x.auc_pr === null ? "–" : nb(x.auc_pr, 3)}</td>
+    </tr>`).join("") || `<tr><td colspan="7" class="text-center text-zinc-400 py-8">Aucune évaluation : exécuter les notebooks 04, 07 et 09.</td></tr>`;
+
+  const s = p.streaming;
+  $("carteStreaming").innerHTML = `
+    <h2 class="font-semibold">Temps réel (mesuré par la tâche C)</h2>
+    <p class="text-sm text-zinc-500 mb-4">Journée rejouée par le simulateur</p>
+    ${Object.keys(s).length ? `<dl class="grid grid-cols-2 gap-3">${[
+      ["Transactions rejouées", nb(s.transactions_rejouees)], ["Fraudes réelles", nb(s.fraudes_reelles)],
+      ["Latence médiane", nb(s.latence_reception_alerte_s_mediane, 1) + " s"], ["Latence p95", nb(s.latence_reception_alerte_s_p95, 1) + " s"],
+      ["Précision (seuil 0,3)", nb(s["seuil_0.3_precision_pct"], 1) + " %"], ["Rappel (seuil 0,3)", nb(s["seuil_0.3_rappel_pct"], 1) + " %"]]
+      .map(([k, v]) => `<div class="rounded-lg bg-zinc-50 p-3"><dt class="text-xs text-zinc-500">${k}</dt><dd class="text-lg font-semibold">${v}</dd></div>`).join("")}</dl>`
+    : `<p class="text-sm text-zinc-400">Fichier rapport/tableaux/streaming.csv absent.</p>`}`;
+
+  const imp = p.importances;
+  dessiner("gImportance", {type: "bar", data: {labels: imp.map(i => NOMS_VARIABLES[i.variable] || i.variable), datasets: [
+      {label: "Random Forest", data: imp.map(i => i.RandomForest), backgroundColor: ROUGE, borderRadius: 3},
+      {label: "GBT", data: imp.map(i => i.GBT), backgroundColor: GRIS, borderRadius: 3}]},
+    options: {indexAxis: "y", plugins: {legend: {display: true, align: "end"}}, scales: {y: {ticks: {autoSkip: false}}}}});
+
+  await majSeuil();
+}
+
+async function majSeuil() {
+  const seuil = Number($("seuil").value);
+  $("vSeuil").textContent = nb(seuil, 2);
+  const m = await api("/performance/matrice?seuil=" + seuil);
+  const total = m.tp + m.fp + m.fn + m.tn;
+  const cellule = (valeur, titre, classes) => `
+    <div class="rounded-lg p-4 ${classes}"><p class="text-2xl font-semibold tabular-nums">${nb(valeur)}</p>
+      <p class="text-xs mt-1 opacity-80">${titre} · ${nb(100 * valeur / total, 2)} %</p></div>`;
+  $("matrice").innerHTML = `
+    <div></div><div class="text-xs text-zinc-500 text-center">Prédit normal</div><div class="text-xs text-zinc-500 text-center">Prédit fraude</div>
+    <div class="text-xs text-zinc-500 self-center pr-2">Réellement<br>normal</div>
+    ${cellule(m.tn, "vrais négatifs", "bg-zinc-50 text-zinc-700")}
+    ${cellule(m.fp, "fausses alertes", "bg-rose-50 text-rose-700")}
+    <div class="text-xs text-zinc-500 self-center pr-2">Réellement<br>fraude</div>
+    ${cellule(m.fn, "fraudes manquées", "bg-amber-50 text-amber-800")}
+    ${cellule(m.tp, "fraudes détectées", "bg-rose-600 text-white")}`;
+  $("metriquesSeuil").innerHTML = [["Précision", pct(m.precision)], ["Rappel", pct(m.rappel)], ["F1", nb(m.f1, 3)],
+    ["Alertes / jour", nb(m.alertes_par_jour, 1)]].map(([k, v]) =>
+    `<div class="rounded-lg border border-zinc-200 p-3"><p class="text-xs text-zinc-500">${k}</p><p class="font-semibold">${v}</p></div>`).join("");
+
+  const c = courbes.RandomForest || [];
+  const ici = c.map(x => Math.abs(x.seuil - seuil) < 1e-6 ? 6 : 0);
+  dessiner("gSeuil", {type: "line", data: {labels: c.map(x => nb(x.seuil, 2)), datasets: [
+      {label: "Précision", data: c.map(x => 100 * x.precision), borderColor: GRIS, backgroundColor: GRIS, pointRadius: ici, tension: .3},
+      {label: "Rappel", data: c.map(x => 100 * x.rappel), borderColor: ROUGE, backgroundColor: ROUGE, pointRadius: ici, tension: .3}]},
+    options: {animation: false, plugins: {legend: {display: true, align: "end"}},
+              scales: {y: {min: 0, max: 100, ticks: {callback: v => v + " %"}}}}});
+}
+
+let minuterieSeuil;
+$("seuil").oninput = () => {               // on attend que le curseur s'arrete avant d'interroger l'API
+  $("vSeuil").textContent = nb(Number($("seuil").value), 2);
+  clearTimeout(minuterieSeuil);
+  minuterieSeuil = setTimeout(() => majSeuil().catch(signaler), 150);
+};
+
 /* ======================= NAVIGATION ======================= */
 const vues = {
   bord: chargerBord,
   alertes: chargerAlertes,
-  perf: async () => {},      // etape 8
+  perf: chargerPerf,
   reseau: async () => {},    // etape 9
 };
 let vue = "bord";

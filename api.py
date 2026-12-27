@@ -3,6 +3,7 @@ FraudRadar MA - F11 + F12 : API de l'interface analyste.
 Spark ecrit dans MySQL, l'API lit (et enregistre les decisions de l'analyste).
 Lancer :  uvicorn api:app --reload   puis ouvrir http://127.0.0.1:8000
 """
+import csv
 import os
 from typing import Literal
 
@@ -272,6 +273,85 @@ def stats_decisions():
     return {"confirmees": confirmees, "rejetees": rejetees, "a_verifier": n.get("A_VERIFIER", 0),
             "decidees": decidees,
             "precision_reelle": round(confirmees / decidees, 4) if decidees else None}
+
+
+# ------------------------------------------------------------------ performance
+def table_existe(nom):
+    return bool(requete("SHOW TABLES LIKE %s", [nom]))
+
+
+def lire_csv(nom):
+    """Tableaux ecrits par le notebook 09 (tache C) dans rapport/tableaux/."""
+    chemin = os.path.join(config.ROOT, "rapport", "tableaux", nom)
+    if not os.path.exists(chemin):
+        return []
+    with open(chemin, encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+def f1(precision, rappel):
+    return round(2 * precision * rappel / (precision + rappel), 4) if precision + rappel else 0.0
+
+
+@app.get("/performance")
+def performance():
+    """Comparaison regles / regression logistique / Random Forest / GBT / streaming."""
+    detecteurs = []
+
+    # 1) regles metier, evaluees sur tout l'historique (table du notebook 04)
+    if table_existe("eval_regles"):
+        for r in requete("SELECT * FROM eval_regles"):
+            p, rap = round(float(r["precision_pct"] or 0) / 100, 4), round(float(r["rappel_pct"] or 0) / 100, 4)
+            detecteurs.append({"nom": r["regle"], "type": "Règles", "seuil": None,
+                               "precision": p, "rappel": rap, "f1": f1(p, rap), "auc_pr": None})
+
+    # 2) modeles MLlib, evalues sur la periode de test (09 si lance, sinon 07)
+    table = "eval_comparaison" if table_existe("eval_comparaison") else "eval_modeles"
+    if table_existe(table):
+        for m in requete(f"SELECT modele, seuil, auc_pr, `precision`, rappel FROM {table} ORDER BY modele, seuil"):
+            p, rap = float(m["precision"]), float(m["rappel"])
+            detecteurs.append({"nom": m["modele"], "type": "Modèle", "seuil": float(m["seuil"]),
+                               "precision": p, "rappel": rap, "f1": f1(p, rap), "auc_pr": float(m["auc_pr"])})
+
+    # 3) streaming : calcule sur les alertes reellement ecrites par le notebook 06
+    flux = requete("""SELECT COUNT(*) AS alertes, COALESCE(SUM(t.is_fraud), 0) AS vp
+                      FROM (SELECT DISTINCT id_transaction FROM alerte WHERE source = 'STREAMING') a
+                      JOIN `transaction` t ON t.id_transaction = a.id_transaction""")[0]
+    fraudes = requete("SELECT COALESCE(SUM(is_fraud), 0) AS n FROM `transaction` "
+                      "WHERE id_transaction LIKE 'S%%'")[0]["n"]
+    if flux["alertes"] and fraudes:
+        p, rap = int(flux["vp"]) / flux["alertes"], int(flux["vp"]) / int(fraudes)
+        detecteurs.append({"nom": "Streaming (règles + RF)", "type": "Temps réel", "seuil": 0.5,
+                           "precision": round(p, 4), "rappel": round(rap, 4), "f1": f1(p, rap), "auc_pr": None})
+
+    courbes = {}
+    for l in lire_csv("seuils.csv"):
+        courbes.setdefault(l["modele"], []).append(
+            {"seuil": float(l["seuil"]), "precision": float(l["precision"]), "rappel": float(l["rappel"])})
+    importances = [{"variable": l[""], "RandomForest": float(l["RandomForest"]), "GBT": float(l["GBT"])}
+                   for l in lire_csv("importance_variables.csv")][:10]
+    streaming = {l["mesure"]: l["valeur"] for l in lire_csv("streaming.csv")}
+    return {"detecteurs": detecteurs, "courbes": courbes, "importances": importances, "streaming": streaming}
+
+
+@app.get("/performance/matrice")
+def matrice(seuil: float = 0.5):
+    """Matrice de confusion du Random Forest (table score_ml, periode de test) pour un seuil donne."""
+    if not table_existe("score_ml"):
+        raise HTTPException(404, "Table score_ml absente : executer 07_mllib_modele.")
+    seuil = min(max(seuil, 0.0), 1.0)
+    m = requete("""SELECT SUM(proba_fraude >= %s AND is_fraud = 1) AS tp,
+                          SUM(proba_fraude >= %s AND is_fraud = 0) AS fp,
+                          SUM(proba_fraude <  %s AND is_fraud = 1) AS fn,
+                          SUM(proba_fraude <  %s AND is_fraud = 0) AS tn
+                   FROM score_ml""", [seuil] * 4)[0]
+    tp, fp, fn, tn = (int(m[k] or 0) for k in ("tp", "fp", "fn", "tn"))
+    jours = requete("""SELECT COUNT(DISTINCT DATE(t.horodatage)) AS n FROM score_ml s
+                       JOIN `transaction` t ON t.id_transaction = s.id_transaction""")[0]["n"] or 1
+    p, rap = tp / max(tp + fp, 1), tp / max(tp + fn, 1)
+    return {"seuil": seuil, "tp": tp, "fp": fp, "fn": fn, "tn": tn,
+            "precision": round(p, 4), "rappel": round(rap, 4), "f1": f1(p, rap),
+            "alertes_par_jour": round((tp + fp) / jours, 1), "nb_jours": jours}
 
 
 # ------------------------------------------------------------------ page web
