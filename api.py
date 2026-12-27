@@ -149,3 +149,81 @@ def kpi_type(debut: str = None, fin: str = None, ville: int = None, canal: str =
         GROUP BY t.type_transaction
         ORDER BY nb_fraudes DESC
     """, params)
+
+# ------------------------------------------------------------------ alertes
+# Score ramene entre 0 et 1 : en batch, a.score = nombre de regles (1 a 5)
+RISQUE = "LEAST(CASE WHEN a.source = 'BATCH_REGLES' THEN a.score / 4 ELSE a.score END, 1)"
+NIVEAU = f"""CASE WHEN {RISQUE} >= 0.75 THEN 'ELEVE'
+                  WHEN {RISQUE} >= 0.5  THEN 'MOYEN' ELSE 'FAIBLE' END"""
+
+# alerte + transaction + ville + DERNIERE decision de l'analyste (les anciennes restent en base)
+BASE_ALERTES = """
+    FROM alerte a
+    JOIN `transaction` t ON t.id_transaction = a.id_transaction
+    LEFT JOIN ville v ON v.id_ville = t.id_ville
+    LEFT JOIN decision_alerte d ON d.id_decision =
+        (SELECT MAX(x.id_decision) FROM decision_alerte x WHERE x.id_alerte = a.id_alerte)
+"""
+COLONNES_ALERTE = f"""
+    a.id_alerte, a.id_transaction, a.date_alerte, a.source, a.regle,
+    ROUND({RISQUE}, 4) AS score, {NIVEAU} AS niveau,
+    t.horodatage, t.id_compte_source AS compte, t.id_compte_dest, t.type_transaction AS type,
+    t.montant, v.nom AS ville, t.canal,
+    d.decision, d.commentaire
+"""
+
+
+def filtre_alertes(source=None, niveau=None, statut=None):
+    """Filtres de l'ecran Alertes : source (STREAMING / BATCH_REGLES), niveau, statut de decision."""
+    conditions, params = [], []
+    if source:
+        conditions.append("a.source = %s")
+        params.append(source)
+    if niveau:
+        conditions.append(f"({NIVEAU}) = %s")
+        params.append(niveau)
+    if statut == "A_TRAITER":                 # aucune decision encore
+        conditions.append("d.decision IS NULL")
+    elif statut:                              # CONFIRMEE / REJETEE / A_VERIFIER
+        conditions.append("d.decision = %s")
+        params.append(statut)
+    where = " WHERE " + " AND ".join(conditions) if conditions else ""
+    return where, params
+
+
+@app.get("/alertes")
+def alertes(source: str = None, niveau: str = None, statut: str = None,
+            tri: str = "date", limit: int = 100):
+    """Dernieres alertes (les plus recentes en haut), avec filtres."""
+    where, params = filtre_alertes(source, niveau, statut)
+    ordre = "score DESC, a.date_alerte DESC" if tri == "score" else "a.date_alerte DESC, a.id_alerte DESC"
+    limit = max(1, min(limit, 500))
+    total = requete(f"SELECT COUNT(*) AS n {BASE_ALERTES} {where}", params)[0]["n"]
+    lignes = requete(f"SELECT {COLONNES_ALERTE} {BASE_ALERTES} {where} ORDER BY {ordre} LIMIT %s",
+                     params + [limit])
+    return {"total": total, "alertes": lignes}
+
+
+@app.get("/alertes/{id_alerte}")
+def detail_alerte(id_alerte: int):
+    """Fiche detaillee : transaction, regles declenchees, score ML, 10 dernieres transactions du compte."""
+    lignes = requete(f"""SELECT {COLONNES_ALERTE}, t.device_id, t.solde_avant, t.solde_apres
+                         {BASE_ALERTES} WHERE a.id_alerte = %s""", [id_alerte])
+    if not lignes:
+        raise HTTPException(404, "Alerte introuvable")
+    alerte = lignes[0]
+    alerte["regles"] = [r for r in alerte["regle"].split("|") if r]
+
+    # probabilite du Random Forest (score_ml ne couvre que la periode de test)
+    ml = requete("SELECT proba_fraude FROM score_ml WHERE id_transaction = %s", [alerte["id_transaction"]])
+    alerte["proba_ml"] = ml[0]["proba_fraude"] if ml else None
+
+    # la verite terrain (is_fraud) n'est volontairement PAS envoyee : l'analyste doit juger lui-meme
+    alerte["historique"] = requete("""
+        SELECT id_transaction, horodatage, type_transaction, id_compte_dest, montant, canal
+        FROM `transaction` WHERE id_compte_source = %s
+        ORDER BY horodatage DESC LIMIT 10""", [alerte["compte"]])
+    alerte["decisions"] = requete("""
+        SELECT decision, commentaire, date_decision FROM decision_alerte
+        WHERE id_alerte = %s ORDER BY id_decision DESC""", [id_alerte])
+    return alerte
