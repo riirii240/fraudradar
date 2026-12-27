@@ -67,3 +67,11 @@ CREATE TABLE alerte (
     source         VARCHAR(20)  NOT NULL,       -- BATCH_REGLES / STREAMING
     FOREIGN KEY (id_transaction) REFERENCES transaction(id_transaction)
 );
+CREATE TABLE decision_alerte (
+    id_decision   INT AUTO_INCREMENT PRIMARY KEY,
+    id_alerte     BIGINT NOT NULL,   -- meme type que alerte.id_alerte (BIGINT)
+    decision      ENUM('CONFIRMEE','REJETEE','A_VERIFIER') NOT NULL,
+    commentaire   VARCHAR(255),
+    date_decision DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (id_alerte) REFERENCES alerte(id_alerte)
+);
