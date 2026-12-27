@@ -4,12 +4,13 @@ Spark ecrit dans MySQL, l'API lit (et enregistre les decisions de l'analyste).
 Lancer :  uvicorn api:app --reload   puis ouvrir http://127.0.0.1:8000
 """
 import csv
+import io
 import os
 from typing import Literal
 
 import pymysql
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 import config  # memes identifiants MySQL que Spark (JDBC_USER / JDBC_PASSWORD)
@@ -352,6 +353,91 @@ def matrice(seuil: float = 0.5):
     return {"seuil": seuil, "tp": tp, "fp": fp, "fn": fn, "tn": tn,
             "precision": round(p, 4), "rappel": round(rap, 4), "f1": f1(p, rap),
             "alertes_par_jour": round((tp + fp) / jours, 1), "nb_jours": jours}
+
+
+# ------------------------------------------------------------------ reseau de comptes
+@app.get("/reseau")
+def reseau(mode: str = "top", n: int = 60, reseau: str = None):
+    """Graphe des transferts entre comptes.
+    mode=top     : les n comptes au score graphe le plus eleve (PageRank + transit rapide, notebook 08)
+    mode=transit : un reseau de transit rapide (A -> B -> C en moins d'1 h) trouve par le notebook 08"""
+    if not table_existe("score_graphe"):
+        raise HTTPException(404, "Table score_graphe absente : executer 08_graphe.")
+    reseaux = requete("""SELECT reseau, taille_reseau, ROUND(MAX(pagerank), 4) AS pagerank_max
+                         FROM score_graphe WHERE reseau IS NOT NULL
+                         GROUP BY reseau, taille_reseau ORDER BY taille_reseau DESC""")
+    colonnes = "id_compte, pagerank, degre_entrant, degre_sortant, score_graphe, taille_reseau"
+    if mode == "transit":
+        reseau = reseau or (reseaux[0]["reseau"] if reseaux else None)
+        noeuds = requete(f"SELECT {colonnes} FROM score_graphe WHERE reseau = %s ORDER BY pagerank DESC", [reseau])
+    else:
+        n = max(10, min(n, 150))
+        noeuds = requete(f"SELECT {colonnes} FROM score_graphe ORDER BY score_graphe DESC, pagerank DESC LIMIT %s", [n])
+
+    aretes = []
+    if noeuds:
+        ids = [x["id_compte"] for x in noeuds]
+        marques = ",".join(["%s"] * len(ids))
+        aretes = requete(f"""SELECT id_compte_source AS source, id_compte_dest AS dest,
+                                    COUNT(*) AS nb, ROUND(SUM(montant), 2) AS montant
+                             FROM `transaction`
+                             WHERE type_transaction = 'TRANSFERT'
+                               AND id_compte_source IN ({marques}) AND id_compte_dest IN ({marques})
+                             GROUP BY id_compte_source, id_compte_dest""", ids + ids)
+    return {"reseaux": reseaux, "mode": mode, "reseau": reseau, "noeuds": noeuds, "aretes": aretes}
+
+
+@app.get("/reseau/compte/{id_compte}")
+def compte(id_compte: str):
+    """Fiche d'un compte (clic sur un noeud du graphe)."""
+    lignes = requete("""SELECT c.id_compte, c.type_compte, c.date_ouverture, c.statut, c.plafond_journalier,
+                               cl.segment, v.nom AS ville, g.pagerank, g.degre_entrant, g.degre_sortant,
+                               g.score_graphe, g.taille_reseau
+                        FROM compte c JOIN client cl ON cl.id_client = c.id_client
+                        LEFT JOIN ville v ON v.id_ville = cl.id_ville
+                        LEFT JOIN score_graphe g ON g.id_compte = c.id_compte
+                        WHERE c.id_compte = %s""", [id_compte])
+    if not lignes:
+        raise HTTPException(404, "Compte introuvable")
+    fiche = lignes[0]
+    fiche["flux"] = requete("""
+        SELECT SUM(id_compte_source = %s) AS nb_emis, ROUND(SUM(CASE WHEN id_compte_source = %s THEN montant END), 2) AS montant_emis,
+               SUM(id_compte_dest = %s)   AS nb_recus, ROUND(SUM(CASE WHEN id_compte_dest = %s THEN montant END), 2) AS montant_recu
+        FROM `transaction` WHERE id_compte_source = %s OR id_compte_dest = %s""", [id_compte] * 6)[0]
+    fiche["nb_alertes"] = requete("""SELECT COUNT(*) AS n FROM alerte a JOIN `transaction` t
+                                     ON t.id_transaction = a.id_transaction
+                                     WHERE t.id_compte_source = %s""", [id_compte])[0]["n"]
+    fiche["derniers"] = requete("""
+        SELECT horodatage, type_transaction, id_compte_source, id_compte_dest, montant
+        FROM `transaction` WHERE id_compte_source = %s OR id_compte_dest = %s
+        ORDER BY horodatage DESC LIMIT 8""", [id_compte, id_compte])
+    return fiche
+
+
+# ------------------------------------------------------------------ export CSV
+@app.get("/export/alertes.csv")
+def export_alertes(source: str = None, niveau: str = None, statut: str = None):
+    """Export des alertes filtrees (memes filtres que l'ecran Alertes), lisible dans Excel."""
+    where, params = filtre_alertes(source, niveau, statut)
+    lignes = requete(f"SELECT {COLONNES_ALERTE} {BASE_ALERTES} {where} "
+                     f"ORDER BY a.date_alerte DESC, a.id_alerte DESC LIMIT 20000", params)
+    tampon = io.StringIO()
+    colonnes = ["id_alerte", "date_alerte", "source", "niveau", "score", "regle", "id_transaction", "horodatage",
+                "compte", "id_compte_dest", "type", "montant", "ville", "canal", "decision", "commentaire"]
+    ecrivain = csv.DictWriter(tampon, fieldnames=colonnes, delimiter=";", extrasaction="ignore")
+    ecrivain.writeheader()
+    for l in lignes:
+        # un texte commencant par = + - @ serait execute comme une formule par Excel
+        ligne = {}
+        for k, v in l.items():
+            if isinstance(v, str) and v[:1] in "=+-@":
+                v = "'" + v
+            elif isinstance(v, float):
+                v = str(v).replace(".", ",")      # virgule decimale : Excel en francais lit un nombre
+            ligne[k] = v
+        ecrivain.writerow(ligne)
+    return Response("\ufeff" + tampon.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": "attachment; filename=alertes_fraudradar.csv"})
 
 
 # ------------------------------------------------------------------ page web

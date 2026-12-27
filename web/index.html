@@ -7,6 +7,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <script src="https://cdn.tailwindcss.com"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<script src="https://cdn.jsdelivr.net/npm/vis-network@9/standalone/umd/vis-network.min.js"></script>
 <style>
   body { font-family: Inter, system-ui, sans-serif; }
   .carte  { background:#fff; border:1px solid #e4e4e7; border-radius:12px; padding:20px; box-shadow:0 1px 2px rgba(0,0,0,.04); }
@@ -124,6 +125,7 @@
           <select id="aTri" class="champ text-zinc-900">
             <option value="date">Plus récentes</option><option value="score">Score le plus élevé</option>
           </select></label>
+        <a id="export" class="champ font-medium hover:bg-zinc-50 text-zinc-900" href="/export/alertes.csv">Exporter CSV</a>
       </div>
     </div>
 
@@ -196,7 +198,40 @@
 
   <!-- ======================= 4. RESEAU (etape 9) ======================= -->
   <section id="reseau" class="space-y-6" hidden>
-    <div class="carte text-zinc-500">Écran Réseau de comptes : étape 9.</div>
+    <div class="flex flex-wrap items-end gap-3">
+      <div>
+        <h1 class="text-2xl font-semibold tracking-tight">Réseau de comptes</h1>
+        <p class="text-sm text-zinc-500">Transferts entre particuliers · taille du cercle = PageRank · en rouge : les comptes centraux</p>
+      </div>
+      <div class="ml-auto flex flex-wrap items-end gap-2 text-sm">
+        <label class="flex flex-col gap-1 text-zinc-500">Vue
+          <select id="rMode" class="champ text-zinc-900">
+            <option value="top">Comptes les plus suspects</option><option value="transit">Réseau de transit rapide</option>
+          </select></label>
+        <label id="rBlocN" class="flex flex-col gap-1 text-zinc-500">Nombre de comptes
+          <select id="rN" class="champ text-zinc-900"><option>30</option><option selected>60</option><option>90</option><option>120</option></select></label>
+        <label id="rBlocReseau" class="flex flex-col gap-1 text-zinc-500" hidden>Réseau
+          <select id="rReseau" class="champ text-zinc-900"></select></label>
+      </div>
+    </div>
+
+    <div class="grid lg:grid-cols-3 gap-6 items-start">
+      <div class="carte lg:col-span-2 !p-0 overflow-hidden">
+        <div class="flex items-center justify-between px-5 py-3 border-b border-zinc-200 text-sm">
+          <span id="rResume" class="text-zinc-500"></span>
+          <span class="text-zinc-400">Molette : zoom · glisser : déplacer · clic : fiche du compte</span>
+        </div>
+        <div id="graphe" style="height:620px"></div>
+      </div>
+      <div id="ficheCompte" class="carte">
+        <p class="text-sm text-zinc-500">Cliquez sur un compte du graphe pour voir sa fiche.</p>
+        <div class="mt-4 space-y-2 text-sm">
+          <p class="flex items-center gap-2"><span class="h-3 w-3 rounded-full bg-rose-600"></span> Compte central (PageRank élevé)</p>
+          <p class="flex items-center gap-2"><span class="h-3 w-3 rounded-full bg-rose-200"></span> Autre compte du réseau</p>
+          <p class="flex items-center gap-2"><span class="h-0.5 w-6 bg-zinc-400"></span> Transfert (épaisseur = nombre)</p>
+        </div>
+      </div>
+    </div>
   </section>
 </main>
 
@@ -354,6 +389,8 @@ async function chargerAlertes() {
        <p class="mt-1 text-xs text-zinc-400">confirmées / (confirmées + rejetées)</p></div>` +
     carte("Confirmées", nb(s.confirmees)) + carte("Rejetées", nb(s.rejetees)) + carte("À vérifier", nb(s.a_verifier));
 
+  const filtresExport = new URLSearchParams(p); filtresExport.delete("limit"); filtresExport.delete("tri");
+  $("export").href = "/export/alertes.csv?" + filtresExport;
   $("totalAlertes").textContent = `${nb(r.total)} alerte(s) · ${r.alertes.length} affichée(s)`;
   $("listeAlertes").innerHTML = r.alertes.map(a => `
     <tr data-id="${a.id_alerte}" class="border-t border-zinc-100 hover:bg-zinc-50 cursor-pointer
@@ -549,12 +586,82 @@ $("seuil").oninput = () => {               // on attend que le curseur s'arrete 
   minuterieSeuil = setTimeout(() => majSeuil().catch(signaler), 150);
 };
 
+/* ======================= 4. RESEAU DE COMPTES ======================= */
+let grapheVis = null;
+
+async function chargerReseau() {
+  const mode = $("rMode").value;
+  $("rBlocN").hidden = mode !== "top";
+  $("rBlocReseau").hidden = mode !== "transit";
+  const p = new URLSearchParams({mode, n: $("rN").value});
+  if (mode === "transit" && $("rReseau").value) p.set("reseau", $("rReseau").value);
+  const g = await api("/reseau?" + p);
+
+  $("rReseau").innerHTML = g.reseaux.map(r =>
+    `<option value="${esc(r.reseau)}" ${r.reseau === g.reseau ? "selected" : ""}>${esc(r.reseau)} · ${r.taille_reseau} comptes</option>`).join("");
+  $("rResume").textContent = `${g.noeuds.length} comptes · ${g.aretes.length} liens de transfert`;
+
+  const max = Math.max(...g.noeuds.map(x => x.pagerank || 0), 1e-9);
+  const noeuds = g.noeuds.map(x => {
+    const central = (x.pagerank || 0) >= 0.5 * max;
+    return {id: x.id_compte, label: x.id_compte, value: x.pagerank || 0,
+            color: {background: central ? ROUGE : "#fecdd3", border: central ? "#9f1239" : "#fda4af",
+                    highlight: {background: "#18181b", border: "#18181b"}},
+            font: {size: central ? 13 : 10, color: "#3f3f46"},
+            title: `${x.id_compte}\nPageRank ${x.pagerank}\nReçus de ${x.degre_entrant} comptes · envoyés à ${x.degre_sortant}`};
+  });
+  const aretes = g.aretes.map(a => ({from: a.source, to: a.dest, value: a.nb,
+    title: `${a.source} → ${a.dest}\n${a.nb} transfert(s) · ${mad(a.montant)}`}));
+
+  if (typeof vis === "undefined") throw new Error("Bibliothèque vis-network non chargée (connexion internet ?)");
+  grapheVis?.destroy();
+  grapheVis = new vis.Network($("graphe"), {nodes: new vis.DataSet(noeuds), edges: new vis.DataSet(aretes)}, {
+    nodes: {shape: "dot", scaling: {min: 8, max: 38}, borderWidth: 1.5},
+    edges: {arrows: {to: {enabled: true, scaleFactor: .5}}, color: {color: "#d4d4d8", highlight: ROUGE, hover: "#a1a1aa"},
+            scaling: {min: 1, max: 5}, smooth: {type: "continuous"}},
+    physics: {barnesHut: {gravitationalConstant: -9000, centralGravity: 0.6, springLength: 170, avoidOverlap: 0.4},
+              stabilization: {iterations: 300}},
+    interaction: {hover: true, tooltipDelay: 120, navigationButtons: false},
+  });
+  grapheVis.once("stabilizationIterationsDone", () => {   // le graphe arrete de bouger et se recentre
+    grapheVis.setOptions({physics: false});
+    grapheVis.fit({animation: {duration: 400}});
+  });
+  grapheVis.on("click", e => { if (e.nodes.length) ficheCompte(e.nodes[0]).catch(signaler); });
+}
+
+async function ficheCompte(id) {
+  const c = await api("/reseau/compte/" + encodeURIComponent(id));
+  const f = c.flux;
+  $("ficheCompte").innerHTML = `
+    <p class="text-sm text-zinc-500">Compte ${esc(c.type_compte).toLowerCase()} · ${esc(c.ville)}</p>
+    <p class="text-2xl font-semibold tracking-tight font-mono mt-1">${esc(c.id_compte)}</p>
+    <p class="text-xs text-zinc-400 mt-1">Ouvert le ${esc(c.date_ouverture)} · ${esc(c.statut)} · segment ${esc(c.segment)}</p>
+    <div class="grid grid-cols-2 gap-2 mt-4">${[
+      ["PageRank", c.pagerank ?? "–"], ["Score graphe", c.score_graphe === null ? "–" : nb(100 * c.score_graphe) + " %"],
+      ["Reçu de", nb(c.degre_entrant) + " comptes"], ["Envoyé à", nb(c.degre_sortant) + " comptes"],
+      ["Montant reçu", mad(f.montant_recu)], ["Montant envoyé", mad(f.montant_emis)],
+      ["Réseau de transit", c.taille_reseau ? c.taille_reseau + " comptes" : "aucun"], ["Alertes émises", nb(c.nb_alertes)]]
+      .map(([k, v]) => `<div class="rounded-lg bg-zinc-50 p-3"><p class="text-xs text-zinc-500">${k}</p><p class="font-semibold">${esc(v)}</p></div>`).join("")}</div>
+    <p class="text-xs text-zinc-500 mt-3">${Number(f.montant_recu) > 0 && Math.abs(f.montant_recu - f.montant_emis) / f.montant_recu < 0.1
+      ? "⚠ L'argent reçu repart presque entièrement : profil typique d'un compte mule." : ""}</p>
+    <h3 class="font-semibold mt-4 mb-2 text-sm">Dernières opérations</h3>
+    <table class="w-full text-xs">${c.derniers.map(t => `
+      <tr class="border-t border-zinc-100">
+        <td class="!px-2">${date(t.horodatage)}</td>
+        <td class="!px-2">${t.id_compte_source === c.id_compte ? "→ " + esc(t.id_compte_dest) : "← " + esc(t.id_compte_source)}</td>
+        <td class="!px-2 text-right tabular-nums ${t.id_compte_source === c.id_compte ? "" : "text-rose-600"}">${mad(t.montant)}</td>
+      </tr>`).join("")}</table>`;
+}
+
+for (const id of ["rMode", "rN", "rReseau"]) $(id).onchange = () => chargerReseau().catch(signaler);
+
 /* ======================= NAVIGATION ======================= */
 const vues = {
   bord: chargerBord,
   alertes: chargerAlertes,
   perf: chargerPerf,
-  reseau: async () => {},    // etape 9
+  reseau: chargerReseau,
 };
 let vue = "bord";
 function aller(v) {
@@ -566,6 +673,7 @@ function aller(v) {
   vues[vue]().catch(signaler);
 }
 $("nav").onclick = e => e.target.dataset.vue && aller(e.target.dataset.vue);
+window.onhashchange = () => aller(location.hash.replace(/^#\/?/, ""));   // adresse tapee a la main
 
 // rafraichissement automatique toutes les 3 s (le commentaire en cours dans la fiche n'est pas efface)
 setInterval(() => {
