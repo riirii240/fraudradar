@@ -5,6 +5,8 @@ Lancer :  uvicorn api:app --reload   puis ouvrir http://localhost:8000/docs
 """
 import pymysql
 from fastapi import FastAPI, HTTPException
+from typing import Literal
+from pydantic import BaseModel, Field
 
 import config  # memes identifiants MySQL que Spark (JDBC_USER / JDBC_PASSWORD)
 
@@ -227,3 +229,63 @@ def detail_alerte(id_alerte: int):
         SELECT decision, commentaire, date_decision FROM decision_alerte
         WHERE id_alerte = %s ORDER BY id_decision DESC""", [id_alerte])
     return alerte
+
+# ------------------------------------------------------------------ decisions (F12)
+
+
+
+def ecrire(sql, params=None):
+    """Execute un INSERT / UPDATE et renvoie l'id de la ligne creee."""
+    try:
+        cnx = pymysql.connect(host="localhost", port=3306,
+                              user=config.JDBC_PROPS["user"],
+                              password=config.JDBC_PROPS["password"],
+                              database="fraudradar", charset="utf8mb4")
+    except pymysql.err.OperationalError:
+        raise HTTPException(503, "MySQL injoignable : demarrer MySQL dans XAMPP.")
+    try:
+        with cnx.cursor() as cur:
+            cur.execute(sql, params)
+        cnx.commit()
+        return cur.lastrowid
+    finally:
+        cnx.close()
+
+
+class Decision(BaseModel):
+    """Corps de la requete POST : seules ces 3 decisions sont acceptees."""
+    decision: Literal["CONFIRMEE", "REJETEE", "A_VERIFIER"]
+    commentaire: str = Field("", max_length=255)
+
+
+@app.post("/alertes/{id_alerte}/decision")
+def decider(id_alerte: int, d: Decision):
+    """L'analyste confirme, rejette ou met en verification une alerte.
+    Chaque decision est une nouvelle ligne horodatee (tracabilite) : on ne modifie jamais l'ancienne."""
+    if not requete("SELECT 1 FROM alerte WHERE id_alerte = %s", [id_alerte]):
+        raise HTTPException(404, "Alerte introuvable")
+    nouvel_id = ecrire("INSERT INTO decision_alerte (id_alerte, decision, commentaire) VALUES (%s, %s, %s)",
+                       [id_alerte, d.decision, d.commentaire.strip() or None])
+    return {"id_decision": nouvel_id, "id_alerte": id_alerte, "decision": d.decision}
+
+
+@app.get("/decisions/stats")
+def stats_decisions():
+    """Precision reelle = confirmees / (confirmees + rejetees).
+    On compte seulement la DERNIERE decision de chaque alerte ; 'A verifier' n'est pas encore une decision."""
+    lignes = requete("""
+        SELECT d.decision, COUNT(*) AS n
+        FROM decision_alerte d
+        WHERE d.id_decision = (SELECT MAX(x.id_decision) FROM decision_alerte x
+                               WHERE x.id_alerte = d.id_alerte)
+        GROUP BY d.decision""")
+    n = {l["decision"]: l["n"] for l in lignes}
+    confirmees, rejetees = n.get("CONFIRMEE", 0), n.get("REJETEE", 0)
+    decidees = confirmees + rejetees
+    return {
+        "confirmees": confirmees,
+        "rejetees": rejetees,
+        "a_verifier": n.get("A_VERIFIER", 0),
+        "decidees": decidees,
+        "precision_reelle": round(confirmees / decidees, 4) if decidees else None,
+    }
