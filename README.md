@@ -11,10 +11,24 @@ avec ses décisions.
 **Principe : Spark écrit dans MySQL, l'interface lit seulement.** L'API ne lance aucun calcul Spark.
 
 ```
-data/generate_data.py ──► 01 → 02 → 03 → 04 → 07 → 08 → 09 ──► MySQL ◄── api.py (FastAPI) ◄── web/index.html
+data/generate_data.py ──► 01 → 02 → 03 → 04 → 07 → 08 → 09 → 11 ──► MySQL ◄── api.py (FastAPI) ◄── web/index.html
 05_socket_simulateur.py ──► 06_streaming_detection (temps réel) ──┘          │
                                                                               └── decisions de l'analyste ──► 07 (réentraînement)
 ```
+
+## Moteur de détection à deux couches
+
+Chaque transaction passe par un **Random Forest** (couche 1) et par **8 règles métier marocaines** (couche 2).
+Le même code (`moteur.py`) sert en batch (notebook 11) et en streaming (notebook 06).
+
+| Niveau | Condition |
+| --- | --- |
+| Élevé | les deux couches sont d'accord, ou probabilité >= 0,8 |
+| Moyen | le modèle seul, une règle forte (R2, R3, R4, R7, R8), ou au moins 2 règles |
+| Faible | une seule règle de vigilance (R1, R5, R6) |
+
+Le texte de référence de chaque règle (loi 43-05 modifiée par la loi 12-18, Bank Al-Maghrib, Code général
+des impôts, Code pénal) et l'origine de son seuil sont dans `CATALOGUE` (`regles.py`) et dans le rapport.
 
 ## Structure
 
@@ -26,14 +40,19 @@ data/generate_data.py ──► 01 → 02 → 03 → 04 → 07 → 08 → 09 ─
 | `01_ingestion.ipynb` | F2 – schéma explicite, contrôle qualité, chargement JDBC | DataFrames (TP4), JDBC (TP5) |
 | `02_rdd_analyses.ipynb` | F3 – statistiques de base | RDD, reduceByKey, aggregateByKey (TP2–TP3) |
 | `03_dataframes_features.ipynb` | F4 – profils de comptes, variables de détection | jointures, Window, pivot, UDF (TP4) |
-| `04_spark_sql_kpi.ipynb` | F5 + F6 – KPI SQL, moteur de règles, alertes batch | Spark SQL, vues temporaires (TP5) |
-| `regles.py` | 5 règles métier partagées par le batch et le streaming | — |
+| `04_spark_sql_kpi.ipynb` | F5 + F6 – KPI SQL, évaluation des règles | Spark SQL, vues temporaires (TP5) |
+| `regles.py` | Couche 2 : 8 règles marocaines, leurs textes et l'origine de leurs seuils | DataFrames |
+| `moteur.py` | Moteur à deux couches, commun au batch et au streaming | DataFrames, Window |
 | `05_socket_simulateur.py` | Rejoue une journée de transactions en JSON sur le port 9999 | socket (TP6) |
 | `06_streaming_detection.ipynb` | F7 – détection temps réel + rafales sur fenêtre glissante | Structured Streaming (TP6) |
 | `07_mllib_modele.ipynb` | F8 – régression logistique, Random Forest ; F12 – réentraînement avec les décisions de l'analyste | MLlib |
 | `08_graphe.ipynb` | F9 – PageRank, composantes connexes, motif de transit rapide | graphes sur RDD (principe GraphX / Pregel) |
 | `09_ml_comparaison.ipynb` | Comparaison des modèles (dont GBT), choix du seuil, importance des variables | MLlib |
 | `10_paysim.ipynb` | Test sur le jeu public PaySim (Kaggle) : simulateur vs données plus réalistes | MLlib |
+| `11_moteur_deux_couches.ipynb` | Moteur en batch : évaluation et alertes | MLlib, DataFrames |
+| `12_reentrainement.ipynb` | Test complémentaire de F12 : décisions simulées s'il y en a moins de 30 | MLlib |
+| `run_batch.py` | Exécute les notebooks du batch dans l'ordre | nbconvert |
+| `tests/verifier_parite.py` | Vérifie que batch et streaming déclenchent les mêmes règles | Spark |
 | `api.py` | F11 + F12 – API de l'interface : lecture MySQL, enregistrement des décisions, export CSV | FastAPI, PyMySQL |
 | `web/index.html` | F11 – interface analyste (4 écrans) | Tailwind CSS, Chart.js, vis-network |
 | `decider.py` | Démo F12 – prend 20 décisions via l'API, avec la méthode de l'analyste | Python |
@@ -96,7 +115,9 @@ python data/generate_data.py
 Puis exécuter les notebooks **dans cet ordre** (noyau Python où PySpark est installé) :
 
 `01_ingestion` → `02_rdd_analyses` → `03_dataframes_features` → `04_spark_sql_kpi` → `07_mllib_modele`
-→ `08_graphe` → `09_ml_comparaison`
+→ `08_graphe` → `09_ml_comparaison` → `11_moteur_deux_couches` → `12_reentrainement`
+
+Ou tout en une commande : `python run_batch.py` (`python run_batch.py 07 11` pour certaines étapes).
 
 Environ 5 à 10 minutes au total. `10_paysim` demande en plus le fichier PaySim de Kaggle dans
 `data/paysim/` (ou la variable `PAYSIM_CSV`).
@@ -144,7 +165,7 @@ sont chargés en ligne. Documentation automatique de l'API : http://127.0.0.1:80
   l'ancienne (traçabilité). Seule la **dernière** décision de chaque alerte compte dans les statistiques.
 - « À vérifier » n'est pas encore une décision : elle n'entre ni dans la précision réelle ni dans
   le réentraînement.
-- Le notebook `04` conserve les alertes batch déjà traitées par un analyste quand on le relance.
+- Le notebook `11` conserve les alertes batch déjà traitées par un analyste quand on le relance.
 
 **Réentraînement** (cellule « 6bis » du notebook 07, ou `python reentrainer.py`) : les alertes
 confirmées deviennent des exemples de fraude, les rejetées des exemples normaux ; ces transactions
@@ -158,17 +179,11 @@ sortent du jeu de test pour éviter toute fuite. Le résultat avant / après est
 2. Terminal 2 : `python 05_socket_simulateur.py --tps 8` (environ 3 minutes de flux)
 3. Exécuter `06_streaming_detection.ipynb`
 4. Écran « Alertes en direct », filtre Source = Temps réel : les alertes arrivent en environ 3 s
-5. Fin du flux : bouton **Interrompre** du notebook (affiche le bilan), puis Ctrl + C dans le terminal 2
+5. Fin du flux : le notebook s'arrête seul et affiche le bilan ; Ctrl + C dans le terminal 2 si besoin
 6. `python decider.py` (20 décisions), puis `python reentrainer.py` (réentraînement)
 
-**Avant de relancer le streaming**, vider le flux précédent (sinon MySQL refuse les transactions en double) :
-
-```sql
-DELETE d FROM decision_alerte d JOIN alerte a ON a.id_alerte = d.id_alerte WHERE a.source = 'STREAMING';
-DELETE FROM alerte WHERE source = 'STREAMING';
-DELETE FROM `transaction` WHERE id_transaction LIKE 'S%';
-DROP TABLE IF EXISTS alerte_rafale;
-```
+Le notebook 06 efface lui-même le flux précédent (alertes, décisions et transactions en temps réel) à chaque
+lancement, et s'arrête seul après 60 s sans transaction.
 
 Sans MySQL (test rapide du pipeline) : `export FRAUDRADAR_NO_MYSQL=1` (ou `set` sous Windows) ; les
 tables sont alors des fichiers Parquet dans `data/warehouse/`. L'interface, elle, a besoin de MySQL.
@@ -177,31 +192,34 @@ tables sont alors des fichiers Parquet dans `data/warehouse/`. L'interface, elle
 
 | Mesure | Valeur |
 | --- | --- |
-| Règles métier seules (historique) | précision 63 %, rappel 59 % ; réseaux circulaires détectés à 8 % seulement |
+| Couche 2 : règles seules (test, 20 derniers jours) | précision 58 %, rappel 77 % |
 | Régression logistique (test temporel, 20 derniers jours) | AUC-PR 0,76, rappel 99 %, précision 41 % |
-| Random Forest (seuil 0,5) | AUC-PR 0,95, précision 78 %, rappel 97 % |
-| Streaming (règles + modèle, 1 538 transactions rejouées) | précision 79 %, rappel 88 % (machine de Rihab) ; précision 76 %, rappel 74 % (machine de Taha, modèle entraîné sur cette machine) |
+| Couche 1 : Random Forest (seuil 0,5) | AUC-PR 0,95, précision 80 %, rappel 97 % |
+| Moteur, niveaux élevé et moyen (test) | précision 79 %, rappel 98 % |
+| Moteur, niveau élevé (test) | précision 99 %, rappel 81 % |
+| Streaming, moteur (1 538 transactions rejouées) | précision 75 %, rappel 91 % ; modèle seul : 96 % et 73 % (machine d'Ayoub) |
 | Délai d'affichage d'une alerte temps réel | ~1,5 s entre l'écriture par Spark et l'API, ~3 s à l'écran (rafraîchissement toutes les 3 s) |
-| Graphe (PageRank + transit rapide) | 86 % des 90 comptes mules dans le top 90 |
+| Graphe (PageRank + transit rapide) | 87 % des 90 comptes mules dans le top 90 |
 | Réentraînement avec 21 décisions de l'analyste | AUC-PR 0,954 → 0,943 : écart dans la variabilité propre du Random Forest (±0,01 en changeant seulement la graine) ; effet non mesurable avec si peu de retours |
 
 **Limites à dire dans le rapport :**
 
 - Les fraudes sont simulées selon des scénarios connus : les scores sont meilleurs que sur des
-  données réelles. Le test PaySim (`10_paysim`) donne une mesure plus difficile.
+  données réelles. PaySim (`10_paysim`) est encore plus facile : une seule règle, « tout le solde est vidé »,
+  y trouve 97 % des fraudes. Ce n'est donc pas une preuve de robustesse.
 - Spark ne construit pas exactement le même Random Forest d'une machine à l'autre : les chiffres
   varient légèrement selon l'ordinateur.
 - Le réentraînement n'apprend presque rien des alertes évidentes (déjà notées à 99 % ou très bas
   par le modèle). Les retours utiles sont ceux des alertes incertaines, autour de 50 %
   (apprentissage actif).
 - Pour une alerte temps réel, la probabilité du Random Forest n'est pas stockée séparément : elle est
-  incluse dans le score.
+  incluse dans le score affiché.
 
 ## Tables MySQL produites
 
 `ville`, `client`, `compte`, `transaction`, `kpi_type_rdd`, `profil_compte`, `kpi_ville`,
 `kpi_canal_heure`, `kpi_type`, `eval_regles`, `alerte` (BATCH_REGLES et STREAMING), `alerte_rafale`,
-`eval_modeles`, `eval_comparaison`, `score_ml`, `score_graphe`, `decision_alerte` (décisions de
+`eval_modeles`, `eval_comparaison`, `eval_moteur`, `eval_reentrainement`, `score_ml`, `score_graphe`, `decision_alerte` (décisions de
 l'analyste), `eval_feedback` (avant / après réentraînement).
 
 ## Note sur GraphX

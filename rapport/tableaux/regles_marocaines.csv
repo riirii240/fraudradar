@@ -1,0 +1,9 @@
+detecteur,alertes,tp,fp,fn,precision,rappel,f1,reference
+R1_MONTANT_HORS_PROFIL,323,120,203,494,0.3715,0.1954,0.2561,"Loi 43-05 modifiée par la loi 12-18 (BO n° 7018 du 2 septembre 2021), art. 4 : opérations en cohérence avec le profil de risque du client"
+R2_FRACTIONNEMENT,136,124,12,490,0.9118,0.202,0.3307,"Guide LBC-FT de Bank Al-Maghrib (mars 2025), phase de conversion : fractionnement puis regroupement ; circulaire BAM 7/W/16 du 10 juin 2016"
+R3_RAFALE,93,93,0,521,1.0,0.1515,0.2631,"Loi 43-05 modifiée par la loi 12-18 (BO n° 7018 du 2 septembre 2021), art. 3 : mesures de vigilance et de détection fondées sur les risques"
+R4_PRISE_CONTROLE,62,58,4,556,0.9355,0.0945,0.1716,"Loi 43-05 modifiée par la loi 12-18 (BO n° 7018 du 2 septembre 2021), art. 4 : risques liés aux technologies nouvelles ; Code pénal, art. 574-2 : atteinte aux systèmes de traitement automatisé des données"
+R5_NUIT_MONTANT,66,53,13,561,0.803,0.0863,0.1559,"Loi 43-05 modifiée par la loi 12-18 (BO n° 7018 du 2 septembre 2021), art. 3 et 4 : approche par les risques et cohérence avec les activités du client"
+R6_CUMUL_ESPECES,198,79,119,535,0.399,0.1287,0.1946,"Code général des impôts, art. 11-II : 5 000 MAD par jour et par fournisseur pour les charges payées en espèces ; loi 43-05, art. 4 : origine et destination des fonds"
+R7_ESPECES_20000,41,41,0,573,1.0,0.0668,0.1252,"Code général des impôts, art. 193 : amende de 6 % sur les transactions d'au moins 20 000 MAD réglées en espèces"
+R8_TRANSIT_RAPIDE,79,79,0,535,1.0,0.1287,0.228,"Loi 43-05 modifiée par la loi 12-18 (BO n° 7018 du 2 septembre 2021), art. 4 : s'assurer de l'origine et de la destination des fonds"

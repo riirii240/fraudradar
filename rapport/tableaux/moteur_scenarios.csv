@@ -1,0 +1,6 @@
+scenario,nb_fraudes,Couche 1 : Random Forest,Couche 2 : règles marocaines,Moteur (les deux couches)
+FRACTIONNEMENT,126,100.0,100.0,100.0
+NUIT_MONTANT,66,95.5,66.7,97.0
+PRISE_CONTROLE,129,98.4,90.7,98.4
+RAFALE,172,99.4,54.1,99.4
+RESEAU_CIRCULAIRE,121,87.6,76.0,95.9

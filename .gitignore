@@ -3,3 +3,4 @@ data/warehouse/
 models/
 __pycache__/
 spark-warehouse/
+data/paysim/

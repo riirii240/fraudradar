@@ -1,5 +1,13 @@
 pyspark>=4.0
+numpy
+pandas
+matplotlib
 networkx
+scipy
 fastapi
 uvicorn
 pymysql
+cryptography
+jupyter
+nbconvert
+ipykernel

@@ -79,6 +79,9 @@ JDBC_PROPS = {"user": os.environ.get("JDBC_USER", "root"), "password": os.enviro
 # --- seuils metier -------------------------------------------------------------------------
 SEUIL_CONTROLE = 5000.0   # au-dela, controle renforce -> le fractionnement vise juste en dessous
 HEURES_NUIT = (0, 5)      # [0h, 5h[
+SEUIL_ESPECES_JOUR = 5000.0        # CGI art. 11-II (repere fiscal, par jour)
+SEUIL_ESPECES_OPERATION = 20000.0  # CGI art. 193 (repere fiscal, par transaction)
+SEUIL_ML = 0.5            # probabilite du Random Forest a partir de laquelle la couche ML alerte
 
 
 def get_spark(app_name, master="local[*]", shuffle_partitions=8):
