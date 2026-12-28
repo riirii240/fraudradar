@@ -55,7 +55,7 @@ time.sleep(2)  # laisse Spark demarrer ses requetes
 try:
     while True:
         for i, l in enumerate(lignes, 1):
-            msg = (json.dumps(l) + "\n").encode("utf-8")
+            msg = (json.dumps({**l, "envoye_ts": time.time()}) + "\n").encode("utf-8")   # heure d'envoi : mesure la latence
             with verrou:
                 for c in list(clients):
                     try:

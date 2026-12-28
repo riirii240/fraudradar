@@ -1,0 +1,6 @@
+scenario,nb_fraudes,modele,regles,moteur,moteur_prioritaire
+FRACTIONNEMENT,24,24,24,24,24
+NUIT_MONTANT,10,9,7,9,9
+PRISE_CONTROLE,20,20,18,20,20
+RAFALE,11,5,2,6,6
+RESEAU_CIRCULAIRE,49,25,42,45,41

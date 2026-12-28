@@ -62,8 +62,11 @@ CREATE TABLE alerte (
     id_alerte      BIGINT AUTO_INCREMENT PRIMARY KEY,
     id_transaction VARCHAR(10)  NOT NULL,
     date_alerte    DATETIME     NOT NULL,
-    regle          VARCHAR(200) NOT NULL,       -- regles declenchees, ex. "R2_FRACTIONNEMENT|ML"
-    score          DOUBLE       NOT NULL,       -- probabilite ML ou nombre de regles
+    regle          VARCHAR(255) NOT NULL,       -- regles declenchees, ex. "R2_FRACTIONNEMENT|ML"
+    score          DOUBLE       NOT NULL,       -- score de risque (0 a 1 en STREAMING, 0 a 4 en BATCH_REGLES)
+    proba_ml       DOUBLE       NOT NULL,       -- couche 1 : probabilite du Random Forest
+    nb_regles      INT          NOT NULL,       -- couche 2 : nombre de regles marocaines declenchees
+    niveau         VARCHAR(10)  NOT NULL,       -- ELEVE / MOYEN / FAIBLE
     source         VARCHAR(20)  NOT NULL,       -- BATCH_REGLES / STREAMING
     FOREIGN KEY (id_transaction) REFERENCES transaction(id_transaction)
 );
